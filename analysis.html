@@ -1,0 +1,295 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Comment Analysis Report</title>
+
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;600;700&display=swap" rel="stylesheet" />
+
+<style>
+@keyframes progressMove {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(100%); }
+}
+
+body {
+  background:#000;
+  color:#fff;
+  font-family:Inter,sans-serif;
+  padding:16px;
+}
+
+.page-container {
+  max-width:900px;
+  margin:auto;
+}
+
+.card {
+  background:rgba(15,15,30,.85);
+  margin-bottom:18px;
+  padding:16px;
+  border-radius:12px;
+  box-shadow:0 0 16px rgba(255,60,60,.25);
+}
+
+.hidden { display:none; }
+
+/* Progress */
+.progress-wrapper {
+  width:100%;
+  background:#3c0000;
+  border-radius:999px;
+  height:6px;
+  overflow:hidden;
+  margin-top:12px;
+}
+.progress-bar {
+  width:35%;
+  height:100%;
+  background:#ff4b4b;
+  animation:progressMove 1.6s linear infinite;
+}
+
+/* Sentiment boxes */
+.sentiment-box {
+  padding:14px;
+  border-radius:14px;
+  text-align:center;
+  font-weight:700;
+  font-size:17px;
+  margin-bottom:10px;
+}
+.pos { background:#0a9a60; }
+.neg { background:#c62828; }
+.neu { background:#6e6e6e; }
+
+/* Streamed content */
+#summaryPremium,
+.inline-followup-answer {
+  line-height:1.45;
+  font-size:15px;
+}
+
+/* Headings */
+#summaryPremium h2,
+.inline-followup-answer h2 {
+  font-size:20px;
+  font-weight:700;
+  margin:18px 0 6px 0;
+}
+
+/* Lists */
+#summaryPremium ul,
+.inline-followup-answer ul {
+  margin:4px 0 12px 0;
+  padding-left:18px;
+}
+#summaryPremium li,
+.inline-followup-answer li {
+  margin-bottom:4px;
+}
+
+/* Follow-up questions */
+.followup-box {
+  background:rgba(25,25,40,.95);
+  border-radius:12px;
+  padding:12px 14px;
+  margin-top:8px;
+  cursor:pointer;
+  transition:background .2s ease;
+  font-size:14px;
+}
+.followup-box:hover {
+  background:rgba(40,40,70,1);
+}
+
+.inline-followup-answer {
+  margin-top:12px;
+  margin-bottom:12px;
+}
+</style>
+</head>
+
+<body>
+<div class="page-container">
+
+<button onclick="goBack()">← Back</button>
+<h1 style="text-align:center;margin:16px 0;">Comment Analysis Report</h1>
+
+<div id="statusCard" class="card">
+  <div id="statusMain">Preparing analysis…</div>
+  <div class="progress-wrapper" id="progressWrapper">
+    <div class="progress-bar"></div>
+  </div>
+</div>
+
+<div id="analysisContent" class="hidden">
+
+  <div class="card">
+    <h2>Sentiment Split</h2>
+    <div id="posBox" class="sentiment-box pos">POSITIVE --%</div>
+    <div id="negBox" class="sentiment-box neg">NEGATIVE --%</div>
+    <div id="neuBox" class="sentiment-box neu">NEUTRAL --%</div>
+  </div>
+
+  <div class="card">
+    <h2>Audience Insight</h2>
+    <div id="summaryPremium"></div>
+  </div>
+
+  <div class="card hidden" id="followupCard">
+    <h2>Explore Further</h2>
+    <div id="followupContainer"></div>
+  </div>
+
+</div>
+</div>
+
+<script>
+const YT_API_KEY = "AIzaSyCwqkM1Od2zicFOrkr1wbPmUKBip1H44qg";
+const BACKEND = "http://localhost:3000";
+
+const statusMain = document.getElementById("statusMain");
+const progressWrapper = document.getElementById("progressWrapper");
+const statusCard = document.getElementById("statusCard");
+const analysisContent = document.getElementById("analysisContent");
+const summaryPremium = document.getElementById("summaryPremium");
+const followupContainer = document.getElementById("followupContainer");
+const followupCard = document.getElementById("followupCard");
+
+let cachedComments = [];
+
+function goBack(){ window.location.href = "index.html"; }
+
+function getQueryParams(){
+  const p = new URLSearchParams(window.location.search);
+  return { videoId: p.get("videoId") };
+}
+
+/* Load comments */
+async function loadComments(videoId){
+  let comments=[], pageToken="";
+  while(comments.length < 1000){
+    const url =
+      `https://www.googleapis.com/youtube/v3/commentThreads?part=snippet&videoId=${videoId}&maxResults=100&key=${YT_API_KEY}` +
+      (pageToken ? `&pageToken=${pageToken}` : "");
+    const res = await fetch(url);
+    const data = await res.json();
+    data.items.forEach(i=>{
+      comments.push(i.snippet.topLevelComment.snippet.textDisplay);
+    });
+    if(!data.nextPageToken) break;
+    pageToken = data.nextPageToken;
+  }
+  return comments;
+}
+
+/* Extract percentages */
+function extractPercentages(html){
+  const text = html.replace(/<[^>]*>/g,"");
+  return {
+    positive: text.match(/Positive:\s*(\d+)%/)?.[1] || "--",
+    negative: text.match(/Negative:\s*(\d+)%/)?.[1] || "--",
+    neutral:  text.match(/Neutral:\s*(\d+)%/)?.[1] || "--"
+  };
+}
+
+/* Stream summary */
+async function streamSummary(comments){
+  const res = await fetch(`${BACKEND}/analyze`,{
+    method:"POST",
+    headers:{ "Content-Type":"application/json" },
+    body:JSON.stringify({ comments })
+  });
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let fullText="";
+
+  while(true){
+    const {value,done}=await reader.read();
+    if(done) break;
+    const chunk=decoder.decode(value);
+    fullText+=chunk;
+    summaryPremium.innerHTML=fullText;
+
+    const {positive,negative,neutral}=extractPercentages(fullText);
+    posBox.innerText=`POSITIVE ${positive}%`;
+    negBox.innerText=`NEGATIVE ${negative}%`;
+    neuBox.innerText=`NEUTRAL ${neutral}%`;
+  }
+}
+
+/* Load follow-up questions */
+async function loadFollowupQuestions(){
+  const res = await fetch(`${BACKEND}/followup-questions`,{
+    method:"POST",
+    headers:{ "Content-Type":"application/json" },
+    body:JSON.stringify({ comments: cachedComments })
+  });
+  const data = await res.json();
+  if(!Array.isArray(data.questions)) return;
+
+  followupContainer.innerHTML="";
+  followupCard.classList.remove("hidden");
+
+  data.questions.forEach(q=>{
+    const box=document.createElement("div");
+    box.className="followup-box";
+    box.innerText=q;
+    box.onclick=()=>handleFollowupClick(q,box);
+    followupContainer.appendChild(box);
+  });
+}
+
+/* Inline follow-up answer */
+async function handleFollowupClick(question, questionEl){
+  document.querySelectorAll(".inline-followup-answer").forEach(el=>el.remove());
+
+  const answerEl=document.createElement("div");
+  answerEl.className="card inline-followup-answer";
+  answerEl.innerHTML="<div></div>";
+
+  const contentEl=answerEl.querySelector("div");
+  questionEl.after(answerEl);
+
+  const res = await fetch(`${BACKEND}/followup-answer`,{
+    method:"POST",
+    headers:{ "Content-Type":"application/json" },
+    body:JSON.stringify({ comments: cachedComments, question })
+  });
+
+  const reader=res.body.getReader();
+  const decoder=new TextDecoder();
+  let text="";
+
+  while(true){
+    const {value,done}=await reader.read();
+    if(done) break;
+    text+=decoder.decode(value);
+    contentEl.innerHTML=text;
+  }
+}
+
+/* Init */
+async function init(){
+  const { videoId }=getQueryParams();
+  if(!videoId){
+    statusMain.textContent="Missing video ID";
+    return;
+  }
+
+  cachedComments=await loadComments(videoId);
+  analysisContent.classList.remove("hidden");
+  await streamSummary(cachedComments);
+  await loadFollowupQuestions();
+
+  progressWrapper.classList.add("hidden");
+  statusCard.classList.add("hidden");
+}
+
+init();
+</script>
+</body>
+</html>
